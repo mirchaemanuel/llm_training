@@ -1,0 +1,122 @@
+@import "tailwindcss";
+
+@font-face {
+  font-family: 'IBM Plex Mono';
+  font-style: normal;
+  font-weight: 400;
+  src: local('IBM Plex Mono'), local('IBMPlexMono');
+}
+
+:root {
+  font-family: 'IBM Plex Sans', system-ui, -apple-system, sans-serif;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  padding: 0;
+  background: #06060c;
+  color: #c8d0e8;
+  overflow: hidden;
+}
+
+.font-mono {
+  font-family: 'IBM Plex Mono', 'Fira Code', 'Cascadia Code', monospace;
+}
+
+/* Scrollbar styling */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: #0a0a18;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #1a1a3a;
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #252550;
+}
+
+/* Input number spinner hide */
+input[type="number"]::-webkit-outer-spin-button,
+input[type="number"]::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+input[type="number"] {
+  -moz-appearance: textfield;
+}
+
+input:focus, button:focus {
+  outline: 1px solid #4a8ade;
+  outline-offset: 1px;
+}
+
+canvas {
+  display: block;
+}
+
+/* F1: Streaming token animation */
+@keyframes fadeInUp {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.streaming-token {
+  display: inline;
+  animation: fadeInUp 0.3s ease-out both;
+}
+
+/* F1: Blinking cursor */
+@keyframes blink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0; }
+}
+
+.blinking-cursor {
+  display: inline;
+  animation: blink 0.8s step-end infinite;
+  color: #40c8e0;
+  font-weight: bold;
+}
+
+/* F1: Pulse token */
+@keyframes pulse-token {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(64, 200, 224, 0.4); }
+  50% { box-shadow: 0 0 0 4px rgba(64, 200, 224, 0); }
+}
+
+/* F4: Tutorial highlight */
+.tutorial-highlight {
+  position: relative;
+  z-index: 100;
+  box-shadow: 0 0 0 4px #40c8e0, 0 0 20px rgba(64, 200, 224, 0.3);
+  border-radius: 8px;
+}
+
+.tutorial-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(6, 6, 12, 0.6);
+  z-index: 99;
+}
