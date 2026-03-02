@@ -251,6 +251,7 @@ export function PipelineView({
   const autoPlayRef = useRef(false);
   const totalSteps = 5;
   const [temperature, setTemperature] = useState(0.3);
+  const [showAutocomplete, setShowAutocomplete] = useState(false);
   const autocompleteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // F2: Inspection state
@@ -274,7 +275,10 @@ export function PipelineView({
     if (modelReady && text.trim().length > 0) {
       autocompleteTimerRef.current = setTimeout(() => {
         onAutocomplete(text);
+        setShowAutocomplete(true);
       }, 300);
+    } else {
+      setShowAutocomplete(false);
     }
   }, [modelReady, onAutocomplete]);
 
@@ -363,12 +367,15 @@ export function PipelineView({
               value={inputText}
               onChange={e => handleInputChange(e.target.value)}
               onKeyDown={e => {
-                if (e.key === 'Enter') handleRun();
-                if (e.key === 'Tab' && autocompleteSuggestions.length > 0) {
+                if (e.key === 'Escape') { setShowAutocomplete(false); return; }
+                if (e.key === 'Enter') { setShowAutocomplete(false); handleRun(); }
+                if (e.key === 'Tab' && showAutocomplete && autocompleteSuggestions.length > 0) {
                   e.preventDefault();
                   setInputText(prev => prev + ' ' + autocompleteSuggestions[0].word);
+                  setShowAutocomplete(false);
                 }
               }}
+              onBlur={() => { setTimeout(() => setShowAutocomplete(false), 150); }}
               className="w-full px-3 py-2 text-sm font-mono rounded"
               data-tutorial="pipeline-input"
               style={{
@@ -379,7 +386,7 @@ export function PipelineView({
               placeholder="il gatto dorme sul divano..."
             />
             {/* Autocomplete suggestions */}
-            {autocompleteSuggestions.length > 0 && inputText.trim().length > 0 && (
+            {showAutocomplete && autocompleteSuggestions.length > 0 && inputText.trim().length > 0 && (
               <div
                 className="absolute left-0 right-0 top-full mt-1 rounded overflow-hidden z-10"
                 style={{ background: COLORS.bgPanel, border: `1px solid ${COLORS.borderLight}` }}
@@ -387,7 +394,7 @@ export function PipelineView({
                 {autocompleteSuggestions.slice(0, 5).map((s, i) => (
                   <button
                     key={i}
-                    onClick={() => setInputText(prev => prev + ' ' + s.word)}
+                    onClick={() => { setInputText(prev => prev + ' ' + s.word); setShowAutocomplete(false); }}
                     className="w-full px-3 py-1 text-left text-xs font-mono flex justify-between items-center hover:opacity-80"
                     style={{
                       color: i === 0 ? COLORS.cyan : COLORS.textDim,
