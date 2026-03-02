@@ -4,6 +4,7 @@ import { LossChart } from './LossChart';
 import { DEFAULT_CORPUS } from '../data/corpus';
 import type { TrainingConfig } from '../worker/training.worker';
 import type { TrainingMetrics, ModelInfo, TrainingStatus } from '../hooks/useTraining';
+import type { Sonification } from '../hooks/useSonification';
 
 interface Props {
   status: TrainingStatus;
@@ -18,6 +19,9 @@ interface Props {
   onReset: () => void;
   onGenerate: (seed: string, maxLen: number, temperature: number, topK: number) => void;
   onGetProbs: (seed: string) => void;
+  onExportWeights: () => void;
+  onImportWeights: () => void;
+  sonification: Sonification;
 }
 
 function NumberInput({
@@ -85,6 +89,7 @@ const PRESETS: Preset[] = [
 export function ControlPanel({
   status, metrics, lossHistory, modelInfo, error, autoStopReason,
   onInit, onStart, onStop, onReset, onGenerate, onGetProbs,
+  onExportWeights, onImportWeights, sonification,
 }: Props) {
   const [dModel, setDModel] = useState(32);
   const [nLayers, setNLayers] = useState(2);
@@ -343,6 +348,36 @@ export function ControlPanel({
             }}
           >
             Reset
+          </button>
+        </div>
+        {/* Save/Load/Sound */}
+        <div className="flex gap-1.5">
+          <button
+            onClick={onExportWeights}
+            disabled={!canTrain}
+            className="flex-1 px-2 py-1 text-[10px] rounded disabled:opacity-40"
+            style={{ color: COLORS.textDim, border: `1px solid ${COLORS.border}` }}
+          >
+            Salva
+          </button>
+          <button
+            onClick={onImportWeights}
+            disabled={isTraining}
+            className="flex-1 px-2 py-1 text-[10px] rounded disabled:opacity-40"
+            style={{ color: COLORS.textDim, border: `1px solid ${COLORS.border}` }}
+          >
+            Carica
+          </button>
+          <button
+            onClick={sonification.toggle}
+            className="flex-1 px-2 py-1 text-[10px] rounded"
+            style={{
+              color: sonification.enabled ? COLORS.cyan : COLORS.textDim,
+              border: `1px solid ${sonification.enabled ? COLORS.cyan + '60' : COLORS.border}`,
+              background: sonification.enabled ? COLORS.cyan + '15' : 'transparent',
+            }}
+          >
+            {sonification.enabled ? 'Suono ON' : 'Suono OFF'}
           </button>
         </div>
 

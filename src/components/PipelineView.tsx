@@ -1,6 +1,7 @@
 import { useState, useCallback, useRef, useEffect } from 'react';
 import { COLORS, tokenColor, heatmapColor, confidenceColor } from '../utils/colors';
 import type { ForwardPassResult, StreamingToken, ForwardPassAtResult } from '../worker/training.worker';
+import type { Sonification } from '../hooks/useSonification';
 
 interface Props {
   forwardPassData: ForwardPassResult | null;
@@ -8,6 +9,8 @@ interface Props {
   onGenerateStreaming: (seed: string, maxLen: number, temperature: number, topK: number) => void;
   onForwardPassAt: (tokenIds: number[], position: number) => void;
   onGenerateFromBranch: (seedIds: number[], branchPosition: number, altTokenId: number, maxLen: number, temperature: number, topK: number) => void;
+  onAutocomplete: (text: string) => void;
+  autocompleteSuggestions: { word: string; prob: number }[];
   streamingTokens: StreamingToken[];
   isGenerating: boolean;
   inspectedAttention: ForwardPassAtResult | null;
@@ -20,6 +23,7 @@ interface Props {
   modelReady: boolean;
   nLayers: number;
   nHeads: number;
+  sonification: Sonification;
 }
 
 /** A single step card in the pipeline */
@@ -235,16 +239,19 @@ function AttentionInspector({
 export function PipelineView({
   forwardPassData, onRun, onGenerateStreaming,
   onForwardPassAt, onGenerateFromBranch,
+  onAutocomplete, autocompleteSuggestions,
   streamingTokens, isGenerating,
   inspectedAttention, branchTokens, isBranching,
   generatedText, generatedProbs, generatedTokens, tokenizer,
-  modelReady, nLayers, nHeads,
+  modelReady, nLayers, nHeads, sonification,
 }: Props) {
   const [inputText, setInputText] = useState('il gatto dorme');
   const [currentStep, setCurrentStep] = useState(0);
   const [autoPlay, setAutoPlay] = useState(false);
   const autoPlayRef = useRef(false);
   const totalSteps = 5;
+  const [temperature, setTemperature] = useState(0.3);
+  const autocompleteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // F2: Inspection state
   const [inspectedIndex, setInspectedIndex] = useState<number | null>(null);
@@ -254,11 +261,35 @@ export function PipelineView({
   const handleRun = useCallback(() => {
     if (!inputText.trim()) return;
     onRun(inputText);
-    onGenerateStreaming(inputText, 30, 0.3, 5);
+    onGenerateStreaming(inputText, 30, temperature, 5);
     setCurrentStep(1);
     setInspectedIndex(null);
     setBranchPoint(null);
-  }, [inputText, onRun, onGenerateStreaming]);
+  }, [inputText, onRun, onGenerateStreaming, temperature]);
+
+  // Autocomplete: debounced forward pass on input change
+  const handleInputChange = useCallback((text: string) => {
+    setInputText(text);
+    if (autocompleteTimerRef.current) clearTimeout(autocompleteTimerRef.current);
+    if (modelReady && text.trim().length > 0) {
+      autocompleteTimerRef.current = setTimeout(() => {
+        onAutocomplete(text);
+      }, 300);
+    }
+  }, [modelReady, onAutocomplete]);
+
+  // Play token tone when new streaming token arrives
+  const prevTokenCountRef = useRef(0);
+  useEffect(() => {
+    if (streamingTokens.length > prevTokenCountRef.current) {
+      const lastToken = streamingTokens[streamingTokens.length - 1];
+      const prob = lastToken.topK[0]?.tokenId === lastToken.tokenId
+        ? lastToken.topK[0].prob
+        : (lastToken.topK.find(t => t.tokenId === lastToken.tokenId)?.prob ?? 0);
+      sonification.playTokenTone(prob);
+    }
+    prevTokenCountRef.current = streamingTokens.length;
+  }, [streamingTokens, sonification]);
 
   // When forward pass data arrives, advance to step 1 if not already
   useEffect(() => {
@@ -326,20 +357,53 @@ export function PipelineView({
           Scrivi una frase e osserva come il transformer la elabora, passo dopo passo
         </label>
         <div className="flex gap-2">
-          <input
-            type="text"
-            value={inputText}
-            onChange={e => setInputText(e.target.value)}
-            onKeyDown={e => { if (e.key === 'Enter') handleRun(); }}
-            className="flex-1 px-3 py-2 text-sm font-mono rounded"
-            data-tutorial="pipeline-input"
-            style={{
-              background: COLORS.bg,
-              color: COLORS.textBright,
-              border: `1px solid ${COLORS.borderLight}`,
-            }}
-            placeholder="il gatto dorme sul divano..."
-          />
+          <div className="flex-1 relative">
+            <input
+              type="text"
+              value={inputText}
+              onChange={e => handleInputChange(e.target.value)}
+              onKeyDown={e => {
+                if (e.key === 'Enter') handleRun();
+                if (e.key === 'Tab' && autocompleteSuggestions.length > 0) {
+                  e.preventDefault();
+                  setInputText(prev => prev + ' ' + autocompleteSuggestions[0].word);
+                }
+              }}
+              className="w-full px-3 py-2 text-sm font-mono rounded"
+              data-tutorial="pipeline-input"
+              style={{
+                background: COLORS.bg,
+                color: COLORS.textBright,
+                border: `1px solid ${COLORS.borderLight}`,
+              }}
+              placeholder="il gatto dorme sul divano..."
+            />
+            {/* Autocomplete suggestions */}
+            {autocompleteSuggestions.length > 0 && inputText.trim().length > 0 && (
+              <div
+                className="absolute left-0 right-0 top-full mt-1 rounded overflow-hidden z-10"
+                style={{ background: COLORS.bgPanel, border: `1px solid ${COLORS.borderLight}` }}
+              >
+                {autocompleteSuggestions.slice(0, 5).map((s, i) => (
+                  <button
+                    key={i}
+                    onClick={() => setInputText(prev => prev + ' ' + s.word)}
+                    className="w-full px-3 py-1 text-left text-xs font-mono flex justify-between items-center hover:opacity-80"
+                    style={{
+                      color: i === 0 ? COLORS.cyan : COLORS.textDim,
+                      background: i === 0 ? COLORS.cyan + '10' : 'transparent',
+                    }}
+                  >
+                    <span>{s.word === '\n' ? '\\n' : s.word}</span>
+                    <span style={{ color: COLORS.textDim, fontSize: 10 }}>{(s.prob * 100).toFixed(1)}%</span>
+                  </button>
+                ))}
+                <div className="px-3 py-0.5 text-[9px]" style={{ color: COLORS.textDim, borderTop: `1px solid ${COLORS.border}` }}>
+                  Tab per accettare il primo suggerimento
+                </div>
+              </div>
+            )}
+          </div>
           <button
             onClick={handleRun}
             disabled={!modelReady || !inputText.trim()}
@@ -586,6 +650,35 @@ export function PipelineView({
             active={currentStep >= 5}
           >
             <div className="space-y-3">
+              {/* Temperature slider */}
+              <div className="flex items-center gap-3">
+                <label className="text-[10px] shrink-0" style={{ color: COLORS.textDim }}>
+                  Temperatura:
+                </label>
+                <input
+                  type="range"
+                  min={0.1}
+                  max={2}
+                  step={0.1}
+                  value={temperature}
+                  onChange={e => setTemperature(Number(e.target.value))}
+                  className="flex-1 h-1 rounded appearance-none"
+                  style={{ accentColor: COLORS.cyan }}
+                />
+                <span className="text-[10px] font-mono w-8 text-right" style={{ color: COLORS.cyan }}>
+                  {temperature.toFixed(1)}
+                </span>
+                <button
+                  onClick={() => {
+                    onGenerateStreaming(inputText, 30, temperature, 5);
+                  }}
+                  disabled={!modelReady || isGenerating}
+                  className="text-[10px] px-2 py-0.5 rounded disabled:opacity-40"
+                  style={{ color: COLORS.textDim, border: `1px solid ${COLORS.border}` }}
+                >
+                  Rigenera
+                </button>
+              </div>
               {/* Main generation with typewriter effect */}
               <div
                 className="p-3 rounded font-mono text-sm leading-relaxed"

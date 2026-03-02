@@ -1,6 +1,7 @@
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
 import { useTraining } from './hooks/useTraining';
 import { useTutorial } from './hooks/useTutorial';
+import { useSonification } from './hooks/useSonification';
 import { ControlPanel } from './components/ControlPanel';
 import { TokenDisplay } from './components/TokenDisplay';
 import { EmbeddingViz } from './components/EmbeddingViz';
@@ -12,11 +13,13 @@ import { ProbabilityBars } from './components/ProbabilityBars';
 import { GenerationView } from './components/GenerationView';
 import { PipelineView } from './components/PipelineView';
 import { TutorialOverlay } from './components/TutorialOverlay';
+import { PerplexityMeter } from './components/PerplexityMeter';
+import { GradientHeatmap } from './components/GradientHeatmap';
 import { COLORS } from './utils/colors';
 import { DEFAULT_CORPUS } from './data/corpus';
 import type { TutorialStep } from './data/tutorial';
 
-type Tab = 'pipeline' | 'tokens' | 'embedding' | 'attention' | 'flow' | 'probs' | 'generation';
+type Tab = 'pipeline' | 'tokens' | 'embedding' | 'attention' | 'flow' | 'probs' | 'generation' | 'perplexity' | 'gradients';
 
 const TABS: { id: Tab; label: string; icon: string }[] = [
   { id: 'pipeline', label: 'Pipeline Interattiva', icon: '🔬' },
@@ -26,6 +29,8 @@ const TABS: { id: Tab; label: string; icon: string }[] = [
   { id: 'flow', label: 'Transformer Flow', icon: '⚡' },
   { id: 'probs', label: 'Probabilities', icon: '📊' },
   { id: 'generation', label: 'Generation', icon: '📝' },
+  { id: 'perplexity', label: 'Perplexity', icon: '🎯' },
+  { id: 'gradients', label: 'Gradients', icon: '🔥' },
 ];
 
 interface VisConfig {
@@ -38,6 +43,7 @@ interface VisConfig {
 function App() {
   const training = useTraining();
   const tutorial = useTutorial();
+  const sonification = useSonification();
   const [activeTab, setActiveTab] = useState<Tab>('pipeline');
   const [visConfig, setVisConfig] = useState<VisConfig>({
     dModel: 32, nLayers: 2, nHeads: 2, dFF: 64,
@@ -55,10 +61,59 @@ function App() {
     training.init(config, corpus);
   };
 
-  // F4: Tutorial action handler
+  // Sonification: play loss tone on each training step
+  const prevStepRef = useRef(0);
+  useEffect(() => {
+    if (!training.metrics) return;
+    if (training.metrics.step !== prevStepRef.current && training.metrics.step % 10 === 0) {
+      sonification.playLossTone(training.metrics.loss);
+      prevStepRef.current = training.metrics.step;
+    }
+  }, [training.metrics, sonification]);
+
+  // Save/Load handlers
+  const handleExportWeights = useCallback(() => {
+    training.exportWeights();
+  }, [training]);
+
+  // Download exported weights when ready
+  useEffect(() => {
+    if (!training.exportedWeights) return;
+    const json = JSON.stringify(training.exportedWeights);
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `utransformer-model-${Date.now()}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }, [training.exportedWeights]);
+
+  const handleImportWeights = useCallback(() => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = '.json';
+    input.onchange = async () => {
+      const file = input.files?.[0];
+      if (!file) return;
+      const text = await file.text();
+      const data = JSON.parse(text);
+      if (data.config && data.corpus && data.weights) {
+        setVisConfig({
+          dModel: data.config.dModel,
+          nLayers: data.config.nLayers,
+          nHeads: data.config.nHeads,
+          dFF: data.config.dFF,
+        });
+        training.importWeights(data);
+      }
+    };
+    input.click();
+  }, [training]);
+
+  // Tutorial action handler
   const handleTutorialAction = useCallback((action: TutorialStep['action']) => {
     if (!action || action === 'none') return;
-
     switch (action) {
       case 'init': {
         const btn = document.querySelector('[data-tutorial="init-btn"]') as HTMLButtonElement | null;
@@ -92,7 +147,6 @@ function App() {
   // Watch tutorial step changes and switch tab accordingly
   const currentTutorialStep = tutorial.currentStep;
   if (currentTutorialStep?.tab && activeTab !== currentTutorialStep.tab) {
-    // Use a microtask to avoid setState-during-render issues
     Promise.resolve().then(() => setActiveTab(currentTutorialStep.tab as Tab));
   }
 
@@ -116,6 +170,9 @@ function App() {
           onReset={training.reset}
           onGenerate={training.generate}
           onGetProbs={training.getProbs}
+          onExportWeights={handleExportWeights}
+          onImportWeights={handleImportWeights}
+          sonification={sonification}
         />
       </div>
 
@@ -133,7 +190,7 @@ function App() {
             <button
               key={tab.id}
               onClick={() => setActiveTab(tab.id)}
-              className="px-4 py-2.5 text-xs font-medium whitespace-nowrap transition-colors"
+              className="px-3 py-2.5 text-[11px] font-medium whitespace-nowrap transition-colors"
               style={{
                 color: activeTab === tab.id ? COLORS.cyan : COLORS.textDim,
                 borderBottom: activeTab === tab.id
@@ -142,12 +199,12 @@ function App() {
                 background: activeTab === tab.id ? COLORS.bgCard + '60' : 'transparent',
               }}
             >
-              <span className="mr-1.5">{tab.icon}</span>
+              <span className="mr-1">{tab.icon}</span>
               {tab.label}
             </button>
           ))}
 
-          {/* F4: Tutorial button */}
+          {/* Tutorial button */}
           <div className="ml-auto px-3">
             <button
               onClick={tutorial.active ? tutorial.stop : tutorial.start}
@@ -172,6 +229,8 @@ function App() {
               onGenerateStreaming={training.generateStreaming}
               onForwardPassAt={training.forwardPassAt}
               onGenerateFromBranch={training.generateFromBranch}
+              onAutocomplete={training.autocomplete}
+              autocompleteSuggestions={training.autocompleteSuggestions}
               streamingTokens={training.streamingTokens}
               isGenerating={training.isGenerating}
               inspectedAttention={training.inspectedAttention}
@@ -184,16 +243,16 @@ function App() {
               modelReady={training.status !== 'idle'}
               nLayers={visConfig.nLayers}
               nHeads={visConfig.nHeads}
+              sonification={sonification}
             />
           )}
 
           {activeTab === 'tokens' && (
             <div className="p-4 space-y-6">
-              {/* Corpus */}
               <div>
                 <SectionHeader
                   title="Training Corpus"
-                  description="The model learns from this small set of Italian sentences with repetitive patterns. Character-level tokenization means every letter, space, and newline is a token."
+                  description="The model learns from this small set of Italian sentences with repetitive patterns. Word-level tokenization means every word and newline is a token."
                 />
                 <div
                   className="rounded p-3 font-mono text-xs leading-relaxed max-h-48 overflow-y-auto whitespace-pre-wrap"
@@ -209,12 +268,10 @@ function App() {
                   {DEFAULT_CORPUS.length} characters | {DEFAULT_CORPUS.split('\n').length} sentences
                 </p>
               </div>
-
-              {/* Tokenization */}
               <div>
                 <SectionHeader
                   title="Tokenization & Vocabulary"
-                  description="Each character gets a unique numeric ID. The model never sees text directly — only sequences of these IDs. Below, the sample phrase is shown token by token."
+                  description="Each word gets a unique numeric ID. The model never sees text directly — only sequences of these IDs. Below, the sample phrase is shown token by token."
                 />
                 <TokenDisplay
                   text={sampleText}
@@ -236,7 +293,6 @@ function App() {
                 />
               </div>
               <div className="flex-1 min-h-0">
-                {/* F3: Show TrainingParticles during training, EmbeddingViz otherwise */}
                 {training.status === 'training' ? (
                   <TrainingParticles
                     tokenEmb={training.tokenEmb}
@@ -262,40 +318,22 @@ function App() {
               <div className="p-4 pb-2">
                 <SectionHeader
                   title="Attention Patterns"
-                  description="Self-attention lets each token attend to previous tokens. The heatmap shows attention weights (brighter = stronger attention). The causal mask prevents looking at future tokens. Arcs show attention connections in 3D."
+                  description="Self-attention lets each token attend to previous tokens. The heatmap shows attention weights (brighter = stronger attention). The causal mask prevents looking at future tokens."
                 />
               </div>
               <div className="flex-1 min-h-0 grid grid-cols-2 gap-2 p-2">
-                <div
-                  className="rounded overflow-hidden"
-                  style={{ background: COLORS.bgCard, border: `1px solid ${COLORS.border}` }}
-                >
+                <div className="rounded overflow-hidden" style={{ background: COLORS.bgCard, border: `1px solid ${COLORS.border}` }}>
                   <div className="p-2 text-xs font-bold" style={{ color: COLORS.textDim, borderBottom: `1px solid ${COLORS.border}` }}>
                     Attention Heatmap
                   </div>
-                  <AttentionHeatmap
-                    attentionWeights={training.attentionWeights}
-                    nLayers={visConfig.nLayers}
-                    nHeads={visConfig.nHeads}
-                    tokenizer={training.modelInfo?.tokenizer ?? null}
-                    inputText={sampleText}
-                  />
+                  <AttentionHeatmap attentionWeights={training.attentionWeights} nLayers={visConfig.nLayers} nHeads={visConfig.nHeads} tokenizer={training.modelInfo?.tokenizer ?? null} inputText={sampleText} />
                 </div>
-                <div
-                  className="rounded overflow-hidden"
-                  style={{ background: COLORS.bgCard, border: `1px solid ${COLORS.border}` }}
-                >
+                <div className="rounded overflow-hidden" style={{ background: COLORS.bgCard, border: `1px solid ${COLORS.border}` }}>
                   <div className="p-2 text-xs font-bold" style={{ color: COLORS.textDim, borderBottom: `1px solid ${COLORS.border}` }}>
                     Attention Arcs (3D)
                   </div>
                   <div className="h-[calc(100%-32px)]">
-                    <AttentionArcs
-                      attentionWeights={training.attentionWeights}
-                      nLayers={visConfig.nLayers}
-                      nHeads={visConfig.nHeads}
-                      tokenizer={training.modelInfo?.tokenizer ?? null}
-                      inputText={sampleText}
-                    />
+                    <AttentionArcs attentionWeights={training.attentionWeights} nLayers={visConfig.nLayers} nHeads={visConfig.nHeads} tokenizer={training.modelInfo?.tokenizer ?? null} inputText={sampleText} />
                   </div>
                 </div>
               </div>
@@ -307,18 +345,11 @@ function App() {
               <div className="p-4 pb-2">
                 <SectionHeader
                   title="Transformer Architecture Flow"
-                  description="Data flows bottom-to-top through the transformer. Each layer has Multi-Head Self-Attention (how tokens relate to each other) and a Feed-Forward Network (processing each token independently). Residual connections (dashed orange) let gradients flow directly."
+                  description="Data flows bottom-to-top through the transformer. Each layer has Multi-Head Self-Attention and a Feed-Forward Network. Residual connections (dashed orange) let gradients flow directly."
                 />
               </div>
               <div className="flex-1 min-h-0">
-                <TransformerFlow
-                  nLayers={visConfig.nLayers}
-                  nHeads={visConfig.nHeads}
-                  dModel={visConfig.dModel}
-                  dFF={visConfig.dFF}
-                  inputText={sampleText}
-                  attentionWeights={training.attentionWeights}
-                />
+                <TransformerFlow nLayers={visConfig.nLayers} nHeads={visConfig.nHeads} dModel={visConfig.dModel} dFF={visConfig.dFF} inputText={sampleText} attentionWeights={training.attentionWeights} />
               </div>
             </div>
           )}
@@ -327,12 +358,9 @@ function App() {
             <div className="p-4">
               <SectionHeader
                 title="Output Probability Distribution"
-                description="For any given input sequence, the model predicts a probability distribution over the next character. Before training, probabilities are roughly uniform. After training, the model becomes confident about likely next characters."
+                description="For any given input sequence, the model predicts a probability distribution over the next word. Before training, probabilities are roughly uniform. After training, the model becomes confident about likely next words."
               />
-              <div
-                className="rounded mt-2"
-                style={{ background: COLORS.bgCard, border: `1px solid ${COLORS.border}` }}
-              >
+              <div className="rounded mt-2" style={{ background: COLORS.bgCard, border: `1px solid ${COLORS.border}` }}>
                 <ProbabilityBars distribution={training.probDistribution} />
               </div>
             </div>
@@ -342,26 +370,44 @@ function App() {
             <div className="p-4">
               <SectionHeader
                 title="Text Generation"
-                description="The model generates text autoregressively: it predicts the next character, samples from the distribution (controlled by temperature), appends it, and repeats. Colors indicate confidence — green means the model was sure, red means it was guessing."
+                description="The model generates text autoregressively: it predicts the next word, samples from the distribution (controlled by temperature), appends it, and repeats. Colors indicate confidence."
               />
-              <div
-                className="rounded mt-2"
-                style={{ background: COLORS.bgCard, border: `1px solid ${COLORS.border}` }}
-              >
-                <GenerationView
-                  seed="il gatto"
-                  generatedText={training.generatedText}
-                  generatedProbs={training.generatedProbs}
-                  generatedTokens={training.generatedTokens}
-                  tokenizer={training.modelInfo?.tokenizer ?? null}
-                />
+              <div className="rounded mt-2" style={{ background: COLORS.bgCard, border: `1px solid ${COLORS.border}` }}>
+                <GenerationView seed="il gatto" generatedText={training.generatedText} generatedProbs={training.generatedProbs} generatedTokens={training.generatedTokens} tokenizer={training.modelInfo?.tokenizer ?? null} />
               </div>
+            </div>
+          )}
+
+          {activeTab === 'perplexity' && (
+            <div className="p-4">
+              <SectionHeader
+                title="Perplexity Meter"
+                description="Incolla un testo e il modello ti dice quanto è 'sorpreso' da ogni parola. Verde = atteso, rosso = molto sorpreso. La perplexity misura quanto bene il modello predice il testo."
+              />
+              <PerplexityMeter
+                perplexityData={training.perplexityData}
+                onComputePerplexity={training.computePerplexity}
+                modelReady={training.status !== 'idle'}
+              />
+            </div>
+          )}
+
+          {activeTab === 'gradients' && (
+            <div className="p-4">
+              <SectionHeader
+                title="Gradient Heatmap"
+                description="Durante il training, questa vista mostra quanto ogni gruppo di pesi sta cambiando. Più luminoso = gradiente più forte = il modello sta imparando di più in quel componente."
+              />
+              <GradientHeatmap
+                gradientNorms={training.gradientNorms}
+                nLayers={visConfig.nLayers}
+              />
             </div>
           )}
         </div>
       </div>
 
-      {/* F4: Tutorial overlay */}
+      {/* Tutorial overlay */}
       <TutorialOverlay
         active={tutorial.active}
         step={tutorial.currentStep}
@@ -379,12 +425,8 @@ function App() {
 function SectionHeader({ title, description }: { title: string; description: string }) {
   return (
     <div className="mb-3">
-      <h2 className="text-base font-bold" style={{ color: COLORS.textBright }}>
-        {title}
-      </h2>
-      <p className="text-xs mt-1 leading-relaxed max-w-2xl" style={{ color: COLORS.textDim }}>
-        {description}
-      </p>
+      <h2 className="text-base font-bold" style={{ color: COLORS.textBright }}>{title}</h2>
+      <p className="text-xs mt-1 leading-relaxed max-w-2xl" style={{ color: COLORS.textDim }}>{description}</p>
     </div>
   );
 }

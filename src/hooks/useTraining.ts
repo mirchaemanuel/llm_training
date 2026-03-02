@@ -50,6 +50,18 @@ export function useTraining() {
   const [branchTokens, setBranchTokens] = useState<StreamingToken[]>([]);
   const [isBranching, setIsBranching] = useState(false);
 
+  // Save/Load
+  const [exportedWeights, setExportedWeights] = useState<{ config: TrainingConfig; corpus: string; weights: number[][] } | null>(null);
+
+  // Perplexity
+  const [perplexityData, setPerplexityData] = useState<{ word: string; perplexity: number; logProb: number }[] | null>(null);
+
+  // Autocomplete
+  const [autocompleteSuggestions, setAutocompleteSuggestions] = useState<{ word: string; prob: number }[]>([]);
+
+  // Gradient norms
+  const [gradientNorms, setGradientNorms] = useState<number[] | null>(null);
+
   // Initialize worker
   useEffect(() => {
     const worker = new Worker(
@@ -86,6 +98,7 @@ export function useTraining() {
           });
           if (msg.attentionWeights) setAttentionWeights(msg.attentionWeights);
           if (msg.tokenEmb) setTokenEmb(msg.tokenEmb);
+          if (msg.gradientNorms) setGradientNorms(msg.gradientNorms);
           break;
         case 'stopped':
           setStatus('stopped');
@@ -119,6 +132,15 @@ export function useTraining() {
           break;
         case 'branchGenerationDone':
           setIsBranching(false);
+          break;
+        case 'weightsExported':
+          setExportedWeights(msg.data);
+          break;
+        case 'perplexityResult':
+          setPerplexityData(msg.tokens);
+          break;
+        case 'autocompleteResult':
+          setAutocompleteSuggestions(msg.suggestions);
           break;
         case 'error':
           setError(msg.message);
@@ -179,6 +201,23 @@ export function useTraining() {
     workerRef.current?.postMessage({ cmd: 'generateFromBranch', seedIds, branchPosition, altTokenId, maxLen, temperature, topK });
   }, []);
 
+  const exportWeights = useCallback(() => {
+    workerRef.current?.postMessage({ cmd: 'exportWeights' });
+  }, []);
+
+  const importWeights = useCallback((data: { config: TrainingConfig; corpus: string; weights: number[][] }) => {
+    workerRef.current?.postMessage({ cmd: 'importWeights', data });
+  }, []);
+
+  const computePerplexity = useCallback((text: string) => {
+    setPerplexityData(null);
+    workerRef.current?.postMessage({ cmd: 'computePerplexity', text });
+  }, []);
+
+  const autocomplete = useCallback((text: string) => {
+    workerRef.current?.postMessage({ cmd: 'autocomplete', text });
+  }, []);
+
   const reset = useCallback(() => {
     workerRef.current?.postMessage({ cmd: 'reset' });
     setStatus('idle');
@@ -198,6 +237,10 @@ export function useTraining() {
     setInspectedAttention(null);
     setBranchTokens([]);
     setIsBranching(false);
+    setExportedWeights(null);
+    setPerplexityData(null);
+    setAutocompleteSuggestions([]);
+    setGradientNorms(null);
   }, []);
 
   return {
@@ -207,7 +250,9 @@ export function useTraining() {
     probDistribution, forwardPassData, error, autoStopReason,
     streamingTokens, isGenerating,
     inspectedAttention, branchTokens, isBranching,
+    exportedWeights, perplexityData, autocompleteSuggestions, gradientNorms,
     init, start, stop, generate, getProbs, runForwardPass, reset,
     generateStreaming, forwardPassAt, generateFromBranch,
+    exportWeights, importWeights, computePerplexity, autocomplete,
   };
 }

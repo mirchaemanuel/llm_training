@@ -26,7 +26,11 @@ export type WorkerInMessage =
   | { cmd: 'generateFromBranch'; seedIds: number[]; branchPosition: number; altTokenId: number; maxLen: number; temperature: number; topK: number }
   | { cmd: 'getProbs'; seed: string }
   | { cmd: 'forwardPass'; text: string }
-  | { cmd: 'reset' };
+  | { cmd: 'reset' }
+  | { cmd: 'exportWeights' }
+  | { cmd: 'importWeights'; data: { config: TrainingConfig; corpus: string; weights: number[][] } }
+  | { cmd: 'computePerplexity'; text: string }
+  | { cmd: 'autocomplete'; text: string };
 
 export interface ForwardPassResult {
   // Step 1: Tokenization
@@ -57,7 +61,7 @@ export interface ForwardPassAtResult {
 
 export type WorkerOutMessage =
   | { type: 'initialized'; vocabSize: number; totalParams: number; paramsBreakdown: ReturnType<TransformerModel['countParamsBreakdown']>; tokenizer: ReturnType<WordTokenizer['serialize']> }
-  | { type: 'step'; step: number; loss: number; lr: number; tokensPerSec: number; elapsed: number; attentionWeights?: Float32Array[][]; tokenEmb?: Float32Array; posEmb?: Float32Array }
+  | { type: 'step'; step: number; loss: number; lr: number; tokensPerSec: number; elapsed: number; attentionWeights?: Float32Array[][]; tokenEmb?: Float32Array; posEmb?: Float32Array; gradientNorms?: number[] }
   | { type: 'stopped'; step: number }
   | { type: 'generated'; text: string; probs: number[][]; tokens: number[] }
   | { type: 'generatedToken'; token: StreamingToken }
@@ -68,6 +72,9 @@ export type WorkerOutMessage =
   | { type: 'probs'; distribution: { token: string; prob: number }[] }
   | { type: 'forwardPassResult'; data: ForwardPassResult }
   | { type: 'autoStopped'; reason: string; step: number }
+  | { type: 'weightsExported'; data: { config: TrainingConfig; corpus: string; weights: number[][] } }
+  | { type: 'perplexityResult'; tokens: { word: string; perplexity: number; logProb: number }[] }
+  | { type: 'autocompleteResult'; suggestions: { word: string; prob: number }[] }
   | { type: 'error'; message: string };
 
 // ─── State ───
@@ -79,11 +86,13 @@ let config: TrainingConfig | null = null;
 let encodedCorpus: Int32Array | null = null;
 let running = false;
 let currentStep = 0;
+let currentCorpus = '';
 
 // ─── Handlers ───
 
 function handleInit(cfg: TrainingConfig, corpus: string) {
   config = cfg;
+  currentCorpus = corpus;
   tokenizer = new WordTokenizer(corpus);
   encodedCorpus = tokenizer.encode(corpus);
 
@@ -170,6 +179,13 @@ async function handleStart() {
       const snapshot = model.getWeightsSnapshot();
       msg.tokenEmb = snapshot.tokenEmb;
       msg.posEmb = snapshot.posEmb;
+      // Gradient norms for heatmap
+      const grads = model.getAllGrads();
+      msg.gradientNorms = grads.map(g => {
+        let sum = 0;
+        for (let i = 0; i < g.length; i++) sum += g[i] * g[i];
+        return Math.sqrt(sum);
+      });
     }
 
     self.postMessage(msg);
@@ -535,6 +551,110 @@ async function handleGenerateFromBranch(
   self.postMessage({ type: 'branchGenerationDone', totalTokens: maxLen } as WorkerOutMessage);
 }
 
+// ─── Export/Import weights ───
+
+function handleExportWeights() {
+  if (!model || !config || !tokenizer) {
+    self.postMessage({ type: 'error', message: 'Model not initialized' } as WorkerOutMessage);
+    return;
+  }
+  const allParams = model.getAllParams();
+  const weights = allParams.map(p => Array.from(p));
+  // We need to reconstruct the corpus from the tokenizer — store it during init
+  self.postMessage({
+    type: 'weightsExported',
+    data: { config, corpus: currentCorpus, weights },
+  } as WorkerOutMessage);
+}
+
+function handleImportWeights(data: { config: TrainingConfig; corpus: string; weights: number[][] }) {
+  // Re-init with the same config and corpus
+  handleInit(data.config, data.corpus);
+  // Then overwrite the weights
+  if (!model) return;
+  const allParams = model.getAllParams();
+  for (let i = 0; i < allParams.length && i < data.weights.length; i++) {
+    const src = data.weights[i];
+    const dst = allParams[i];
+    for (let j = 0; j < dst.length && j < src.length; j++) {
+      dst[j] = src[j];
+    }
+  }
+}
+
+// ─── Perplexity computation ───
+
+function handleComputePerplexity(text: string) {
+  if (!model || !tokenizer) {
+    self.postMessage({ type: 'error', message: 'Model not initialized' } as WorkerOutMessage);
+    return;
+  }
+  const ids = tokenizer.encode(text);
+  if (ids.length < 2) {
+    self.postMessage({ type: 'error', message: 'Text too short for perplexity' } as WorkerOutMessage);
+    return;
+  }
+  const maxLen = config?.contextLength ?? 64;
+  const seqIds = ids.length > maxLen ? ids.subarray(0, maxLen) : ids;
+  const seqLen = seqIds.length;
+  const fwd = model.forward(seqIds, seqLen);
+  const vocabSize = tokenizer.vocabSize;
+
+  const tokens: { word: string; perplexity: number; logProb: number }[] = [];
+  // For each position t (starting from 1), compute -log(p(token_t | token_0..t-1))
+  for (let t = 1; t < seqLen; t++) {
+    const off = (t - 1) * vocabSize;
+    const logits = new Float32Array(vocabSize);
+    for (let v = 0; v < vocabSize; v++) logits[v] = fwd.logits[off + v];
+    // Softmax
+    let mx = -Infinity;
+    for (let v = 0; v < vocabSize; v++) if (logits[v] > mx) mx = logits[v];
+    let sm = 0;
+    for (let v = 0; v < vocabSize; v++) { logits[v] = Math.exp(logits[v] - mx); sm += logits[v]; }
+    const prob = logits[seqIds[t]] / sm;
+    const logProb = Math.log(prob + 1e-10);
+    const perplexity = Math.exp(-logProb);
+    tokens.push({
+      word: tokenizer.idToToken[seqIds[t]],
+      perplexity,
+      logProb,
+    });
+  }
+  self.postMessage({ type: 'perplexityResult', tokens } as WorkerOutMessage);
+}
+
+// ─── Autocomplete ───
+
+function handleAutocomplete(text: string) {
+  if (!model || !tokenizer) {
+    self.postMessage({ type: 'error', message: 'Model not initialized' } as WorkerOutMessage);
+    return;
+  }
+  const ids = tokenizer.encode(text);
+  if (ids.length === 0) {
+    self.postMessage({ type: 'autocompleteResult', suggestions: [] } as WorkerOutMessage);
+    return;
+  }
+  const maxLen = config?.contextLength ?? 64;
+  const seqIds = ids.length > maxLen ? ids.subarray(ids.length - maxLen) : ids;
+  const fwd = model.forward(seqIds, seqIds.length);
+  const vocabSize = tokenizer.vocabSize;
+  const lastOff = (seqIds.length - 1) * vocabSize;
+  const logits = new Float32Array(vocabSize);
+  for (let v = 0; v < vocabSize; v++) logits[v] = fwd.logits[lastOff + v];
+  // Softmax
+  let mx = -Infinity;
+  for (let v = 0; v < vocabSize; v++) if (logits[v] > mx) mx = logits[v];
+  let sm = 0;
+  for (let v = 0; v < vocabSize; v++) { logits[v] = Math.exp(logits[v] - mx); sm += logits[v]; }
+  const suggestions: { word: string; prob: number }[] = [];
+  for (let v = 0; v < vocabSize; v++) {
+    suggestions.push({ word: tokenizer.idToToken[v], prob: logits[v] / sm });
+  }
+  suggestions.sort((a, b) => b.prob - a.prob);
+  self.postMessage({ type: 'autocompleteResult', suggestions: suggestions.slice(0, 5) } as WorkerOutMessage);
+}
+
 // ─── Message listener ───
 
 self.onmessage = (e: MessageEvent<WorkerInMessage>) => {
@@ -572,6 +692,18 @@ self.onmessage = (e: MessageEvent<WorkerInMessage>) => {
       model = null;
       optimizer = null;
       currentStep = 0;
+      break;
+    case 'exportWeights':
+      handleExportWeights();
+      break;
+    case 'importWeights':
+      handleImportWeights(msg.data);
+      break;
+    case 'computePerplexity':
+      handleComputePerplexity(msg.text);
+      break;
+    case 'autocomplete':
+      handleAutocomplete(msg.text);
       break;
   }
 };
