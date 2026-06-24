@@ -22,3 +22,10 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Local dev artifacts (screenshots, automation output, planning notes)
+.playwright-mcp/
+*.png
+!public/**/*.png
+!src/**/*.png
+*-implement-the-following-plan.txt
