@@ -71,15 +71,12 @@ function App() {
     }
   }, [training.metrics, sonification]);
 
-  // Quando parte il training, mostra subito lo spazio degli embedding:
+  // Avviando il training si passa subito allo spazio degli embedding:
   // i token "prendono vita" muovendosi in 3D mentre il modello impara.
-  const prevStatusRef = useRef(training.status);
-  useEffect(() => {
-    if (training.status === 'training' && prevStatusRef.current !== 'training') {
-      setActiveTab('embedding');
-    }
-    prevStatusRef.current = training.status;
-  }, [training.status]);
+  const handleStart = useCallback(() => {
+    setActiveTab('embedding');
+    training.start();
+  }, [training]);
 
   // Save/Load handlers
   const handleExportWeights = useCallback(() => {
@@ -175,7 +172,7 @@ function App() {
           error={training.error}
           autoStopReason={training.autoStopReason}
           onInit={handleInit}
-          onStart={training.start}
+          onStart={handleStart}
           onStop={training.stop}
           onReset={training.reset}
           onGenerate={training.generate}
