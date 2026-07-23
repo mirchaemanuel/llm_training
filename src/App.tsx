@@ -71,6 +71,13 @@ function App() {
     }
   }, [training.metrics, sonification]);
 
+  // Avviando il training si passa subito allo spazio degli embedding:
+  // i token "prendono vita" muovendosi in 3D mentre il modello impara.
+  const handleStart = useCallback(() => {
+    setActiveTab('embedding');
+    training.start();
+  }, [training]);
+
   // Save/Load handlers
   const handleExportWeights = useCallback(() => {
     training.exportWeights();
@@ -165,7 +172,7 @@ function App() {
           error={training.error}
           autoStopReason={training.autoStopReason}
           onInit={handleInit}
-          onStart={training.start}
+          onStart={handleStart}
           onStop={training.stop}
           onReset={training.reset}
           onGenerate={training.generate}
